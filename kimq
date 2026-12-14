@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# kimq - run KimQ video pipelines.  kimq help
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+[ -f "$HERE/.env" ] && { set -a; . "$HERE/.env"; set +a; }
+export KIMQ_HOME="${KIMQ_HOME:-$HOME/kimq}"
+export KIMQ_PRIVATE="${KIMQ_PRIVATE:-$HOME/kimq-private}"
+export PATH="$KIMQ_HOME/.venv/bin:$PATH"
+export OMNIVOICE_PY="$KIMQ_HOME/.venv/bin/python" PYTHON="$KIMQ_HOME/.venv/bin/python" PYTHONIOENCODING=utf-8
+VP="$KIMQ_HOME/viral-post-top-comment"; ZS="$KIMQ_HOME/zalo-studio"; TC="$KIMQ_HOME/top-comment"
+LOG="$KIMQ_HOME/logs"; mkdir -p "$LOG"
+
+usage() { cat <<'EOF'
+kimq check                                   kiểm tra môi trường
+kimq update                                  git pull tất cả repo
+kimq crawl posts [--lang en] [--words a,b]   cào bài Threads viral 24h -> top-comment/<ngày>/
+kimq crawl comments <url> [url...]           cào top comment của bài
+kimq avatars <episodeId> <postUrl> <user...> lấy avatar Threads -> episodes/<episodeId>/
+kimq topcomment <episode.json>               video top comment tiếng Việt (build.cjs)
+kimq loveme <episode.json>                   video top comment tiếng Anh kiểu "Love Me" (build_loveme.cjs)
+kimq zalo <pipeline> [--scene f.txt] [--out f.mp4] [--speed 1.5]   video chat Zalo (cong-ty|sinh-vien|phong-van)
+kimq send <file.mp4> "caption"               gửi file gốc qua Telegram tới $TG_TO
+kimq voices                                  liệt kê giọng clone có sẵn
+EOF
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  check)
+    ok=1; for b in node ffmpeg ffprobe git; do command -v $b >/dev/null && echo "ok  $b" || { echo "MISS $b"; ok=0; }; done
+    "$OMNIVOICE_PY" -c "import omnivoice, torch, telethon, faster_whisper; print('ok  python', torch.__version__, 'cuda' if torch.cuda.is_available() else 'cpu')" || ok=0
+    for d in "$VP" "$ZS" "$TC" "$KIMQ_HOME/sfx-meme" "$KIMQ_PRIVATE/voices/vn-dialects" "$KIMQ_PRIVATE/voices/pvsc-wildest" "$KIMQ_PRIVATE/media"; do [ -d "$d" ] && echo "ok  $d" || { echo "MISS $d"; ok=0; }; done
+    for v in APIFY_TOKEN TG_API_ID TG_API_HASH TG_SESSION_STRING; do [ -n "${!v:-}" ] && echo "ok  \$$v" || echo "warn \$$v empty"; done
+    fc-match "Segoe UI"; fc-match "Segoe UI Emoji"
+    [ $ok = 1 ] && echo "READY" || { echo "NOT READY"; exit 1; } ;;
+  update)
+    for d in "$HERE" "$VP" "$ZS" "$TC" "$KIMQ_HOME/sfx-meme"; do git -C "$d" pull --ff-only; done ;;
+  crawl)
+    cd "$TC" && "$PYTHON" scripts/crawl.py "$@" ;;
+  avatars)
+    id="$1"; shift; mkdir -p "$VP/episodes/$id"; cd "$VP" && node tools/avatars.cjs "episodes/$id" "$@" ;;
+  topcomment)
+    ep="$(readlink -f "$1")"; cd "$VP" && node build.cjs "$ep" 2>&1 | tee "$LOG/$(basename "$ep" .json).log" ;;
+  loveme)
+    ep="$(readlink -f "$1")"; cd "$VP" && node build_loveme.cjs "$ep" 2>&1 | tee "$LOG/$(basename "$ep" .json).log" ;;
+  zalo)
+    p="$1"; shift; cd "$ZS" && node pipelines/run.cjs "$p" "$@" 2>&1 | tee "$LOG/zalo-$p.log" ;;
+  send)
+    "$PYTHON" "$VP/tools/send_tg.py" "$1" "${2:-$(basename "$1")}" --file ;;
+  voices)
+    for f in "$KIMQ_PRIVATE"/voices/*/refs.json; do echo "== $(basename "$(dirname "$f")")"; "$PYTHON" -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); [print(' ',k, v.get('gender',''), v.get('region',''), v.get('note','')) for k,v in d.items()]" "$f"; done ;;
+  *) usage ;;
+esac

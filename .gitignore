@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.session
+*.tar.gz
+out/
+__pycache__/
