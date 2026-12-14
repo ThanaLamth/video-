@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# kimq - run KimQ video pipelines.  kimq help
+# kimq - KimQ video pipelines on a Linux VM (Muse).  kimq help
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 [ -f "$HERE/.env" ] && { set -a; . "$HERE/.env"; set +a; }
@@ -8,46 +8,63 @@ export KIMQ_PRIVATE="${KIMQ_PRIVATE:-$HOME/kimq-private}"
 export PATH="$KIMQ_HOME/.venv/bin:$PATH"
 export OMNIVOICE_PY="$KIMQ_HOME/.venv/bin/python" PYTHON="$KIMQ_HOME/.venv/bin/python" PYTHONIOENCODING=utf-8
 VP="$KIMQ_HOME/viral-post-top-comment"; ZS="$KIMQ_HOME/zalo-studio"; TC="$KIMQ_HOME/top-comment"
-LOG="$KIMQ_HOME/logs"; mkdir -p "$LOG"
+PUB="$KIMQ_HOME/publish"; LOG="$KIMQ_HOME/logs"; mkdir -p "$LOG" "$PUB"
 
 usage() { cat <<'EOF'
 kimq check                                   kiểm tra môi trường
 kimq update                                  git pull tất cả repo
-kimq crawl posts [--lang en] [--words a,b]   cào bài Threads viral 24h -> top-comment/<ngày>/
-kimq crawl comments <url> [url...]           cào top comment của bài
-kimq avatars <episodeId> <postUrl> <user...> lấy avatar Threads -> episodes/<episodeId>/
-kimq topcomment <episode.json>               video top comment tiếng Việt (build.cjs)
-kimq loveme <episode.json>                   video top comment tiếng Anh kiểu "Love Me" (build_loveme.cjs)
-kimq zalo <pipeline> [--scene f.txt] [--out f.mp4] [--speed 1.5]   video chat Zalo (cong-ty|sinh-vien|phong-van)
-kimq send <file.mp4> "caption"               gửi file gốc qua Telegram tới $TG_TO
+kimq collect <raw.json> [--id <id>] [--top 8]  lưu post+comment đã lướt Threads -> top-comment/<ngày>/, avatar, episode nháp
+kimq topcomment <episode.json>               render video top comment tiếng Việt -> publish/<id>/
+kimq loveme <episode.json>                   render video top comment tiếng Anh "Love Me" -> publish/<id>/
+kimq zalo <pipeline> [--scene f.txt] [--out f.mp4]   video chat Zalo (cong-ty|sinh-vien|phong-van)
+kimq publish <episode.json> [video.mp4]      chép video + caption vào publish/<id>/ (tự chạy sau topcomment/loveme)
+kimq posted <id> <tiktok_url>                ghi nhận đã đăng (publish/posted.jsonl)
+kimq queue                                   liệt kê video đã render nhưng chưa đăng
 kimq voices                                  liệt kê giọng clone có sẵn
 EOF
+}
+
+publish() { # <episode.json> [video]
+  "$PYTHON" - "$1" "${2:-}" "$VP" "$PUB" <<'PY'
+import json, shutil, sys, pathlib
+ep_file, video, vp, pub = sys.argv[1:5]
+ep = json.loads(pathlib.Path(ep_file).read_text(encoding="utf-8-sig"))
+src = pathlib.Path(video or pathlib.Path(vp) / "out" / ep["output"])
+d = pathlib.Path(pub) / ep["id"]; d.mkdir(parents=True, exist_ok=True)
+shutil.copy2(src, d / "video.mp4")
+cap = ep.get("caption", "").strip()
+(d / "caption.txt").write_text(cap + "\n", encoding="utf-8")
+(d / "meta.json").write_text(json.dumps({"id": ep["id"], "source": ep.get("source"), "episode": str(pathlib.Path(ep_file).resolve())}, ensure_ascii=False), encoding="utf-8")
+print("publish ->", d / "video.mp4")
+print("caption ->", d / "caption.txt", "" if cap else "(TRỐNG - viết caption trước khi đăng!)")
+PY
 }
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   check)
     ok=1; for b in node ffmpeg ffprobe git; do command -v $b >/dev/null && echo "ok  $b" || { echo "MISS $b"; ok=0; }; done
-    "$OMNIVOICE_PY" -c "import omnivoice, torch, telethon, faster_whisper; print('ok  python', torch.__version__, 'cuda' if torch.cuda.is_available() else 'cpu')" || ok=0
+    "$PYTHON" -c "import omnivoice, torch, faster_whisper; print('ok  python', torch.__version__, 'cuda' if torch.cuda.is_available() else 'cpu')" || ok=0
     for d in "$VP" "$ZS" "$TC" "$KIMQ_HOME/sfx-meme" "$KIMQ_PRIVATE/voices/vn-dialects" "$KIMQ_PRIVATE/voices/pvsc-wildest" "$KIMQ_PRIVATE/media"; do [ -d "$d" ] && echo "ok  $d" || { echo "MISS $d"; ok=0; }; done
-    for v in APIFY_TOKEN TG_API_ID TG_API_HASH TG_SESSION_STRING; do [ -n "${!v:-}" ] && echo "ok  \$$v" || echo "warn \$$v empty"; done
     fc-match "Segoe UI"; fc-match "Segoe UI Emoji"
     [ $ok = 1 ] && echo "READY" || { echo "NOT READY"; exit 1; } ;;
   update)
     for d in "$HERE" "$VP" "$ZS" "$TC" "$KIMQ_HOME/sfx-meme"; do git -C "$d" pull --ff-only; done ;;
-  crawl)
-    cd "$TC" && "$PYTHON" scripts/crawl.py "$@" ;;
-  avatars)
-    id="$1"; shift; mkdir -p "$VP/episodes/$id"; cd "$VP" && node tools/avatars.cjs "episodes/$id" "$@" ;;
+  collect)
+    "$PYTHON" "$HERE/tools/collect.py" "$@" ;;
   topcomment)
-    ep="$(readlink -f "$1")"; cd "$VP" && node build.cjs "$ep" 2>&1 | tee "$LOG/$(basename "$ep" .json).log" ;;
+    ep="$(readlink -f "$1")"; (cd "$VP" && node build.cjs "$ep") 2>&1 | tee "$LOG/$(basename "$ep" .json).log"; publish "$ep" ;;
   loveme)
-    ep="$(readlink -f "$1")"; cd "$VP" && node build_loveme.cjs "$ep" 2>&1 | tee "$LOG/$(basename "$ep" .json).log" ;;
+    ep="$(readlink -f "$1")"; (cd "$VP" && node build_loveme.cjs "$ep") 2>&1 | tee "$LOG/$(basename "$ep" .json).log"; publish "$ep" ;;
   zalo)
     p="$1"; shift; cd "$ZS" && node pipelines/run.cjs "$p" "$@" 2>&1 | tee "$LOG/zalo-$p.log" ;;
-  send)
-    "$PYTHON" "$VP/tools/send_tg.py" "$1" "${2:-$(basename "$1")}" --file ;;
+  publish)
+    publish "$(readlink -f "$1")" "${2:-}" ;;
+  posted)
+    printf '{"id":"%s","url":"%s","at":"%s"}\n' "$1" "$2" "$(date -Iseconds)" >> "$PUB/posted.jsonl"; echo "đã ghi $1" ;;
+  queue)
+    for d in "$PUB"/*/; do id=$(basename "$d"); grep -q "\"id\":\"$id\"" "$PUB/posted.jsonl" 2>/dev/null || echo "$id  $d"; done ;;
   voices)
-    for f in "$KIMQ_PRIVATE"/voices/*/refs.json; do echo "== $(basename "$(dirname "$f")")"; "$PYTHON" -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); [print(' ',k, v.get('gender',''), v.get('region',''), v.get('note','')) for k,v in d.items()]" "$f"; done ;;
+    for f in "$KIMQ_PRIVATE"/voices/*/refs.json; do echo "== $(basename "$(dirname "$f")")"; "$PYTHON" -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf-8')); [print(' ',k, v.get('gender',''), v.get('region','')) for k,v in d.items()]" "$f"; done ;;
   *) usage ;;
 esac

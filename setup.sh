@@ -44,7 +44,7 @@ python3 -m venv "$KIMQ_HOME/.venv"
 VPY="$KIMQ_HOME/.venv/bin/python"
 "$VPY" -m pip install -U pip wheel
 "$VPY" -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-"$VPY" -m pip install omnivoice==0.2.1 soundfile numpy telethon edge-tts faster-whisper
+"$VPY" -m pip install omnivoice==0.2.1 soundfile numpy edge-tts faster-whisper
 
 echo "== [5/7] Node deps + Chromium"
 (cd "$KIMQ_HOME/viral-post-top-comment" && npm install --no-audit --no-fund)
